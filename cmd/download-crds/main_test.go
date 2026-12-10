@@ -129,6 +129,19 @@ func TestValidateCRDRejects(t *testing.T) {
 	}
 }
 
+func TestLatestPatches(t *testing.T) {
+	got := latestPatches([]string{"0.8.4", "1.10.9", "1.10.41", "1.9.16", "1.11.1", "latest", "1.11.8", "1.2.3x"})
+	want := map[string]string{"1.9": "1.9.16", "1.10": "1.10.41", "1.11": "1.11.8"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: got %s, want %s", k, got[k], v)
+		}
+	}
+}
+
 // TestCommittedCRDsAreValid checks every CRD in the repository against the
 // same validation the downloader applies.
 func TestCommittedCRDsAreValid(t *testing.T) {

@@ -1,17 +1,19 @@
 // Command download-crds downloads the ALB Controller CRDs from the
 // alb-controller-crds image on MCR.
 //
-// Every alb.networking.azure.io CRD of an image version is written to a folder
-// named after that version in the output directory (default: the current
-// directory, i.e. run it from the repository root).
+// There is one folder per feature version (major.minor, e.g. 1.11) in the
+// output directory (default: the current directory, i.e. run it from the
+// repository root). It holds every alb.networking.azure.io CRD of the latest
+// patch release of that feature version; patch releases do not change the
+// CRD schemas.
 //
 // Usage:
 //
-//	go run ./cmd/download-crds [-force] [-dir DIR] [VERSION ...]
+//	go run ./cmd/download-crds [-force] [-dir DIR] [FEATURE_VERSION ...]
 //
-// VERSION is one or more image tags (e.g. 1.11.7); default is every tag on
-// MCR. Versions before 1.0.0 are skipped. -force re-downloads versions whose
-// folder already exists.
+// FEATURE_VERSION is one or more feature versions (e.g. 1.11); default is
+// every feature version on MCR. Versions before 1.0 are skipped. -force
+// re-downloads feature versions whose folder already exists.
 //
 // Registry access, platform selection, digest verification and layer
 // flattening (including OCI whiteouts) are done by go-containerregistry.
@@ -44,13 +46,15 @@ import (
 const (
 	repository = "mcr.microsoft.com/application-lb/images/alb-controller-crds"
 	crdGroup   = "alb.networking.azure.io"
-	minVersion = "1.0.0"
+	minVersion = "1.0"
 	maxCRDSize = 10 << 20
 )
 
 var (
-	platform  = &v1.Platform{OS: "linux", Architecture: "amd64"}
-	versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	platform = &v1.Platform{OS: "linux", Architecture: "amd64"}
+	// Numbers without leading zeros, so equal versions are equal strings.
+	versionRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	featureRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	// Only plain file names are accepted, so a name can never point outside
 	// the version folder (no separators, no "..", on any OS).
 	crdNameRE = regexp.MustCompile(`^alb\.networking\.azure\.io_[a-z0-9-]+\.yaml$`)
@@ -173,20 +177,22 @@ func validateCRD(name string, content []byte) error {
 	return nil
 }
 
-func downloadVersion(version, outDir string, force bool) (string, error) {
-	target := filepath.Join(outDir, version)
+// downloadFeature writes the CRDs of image tag into the folder of its
+// feature version.
+func downloadFeature(feature, tag, outDir string, force bool) (string, error) {
+	target := filepath.Join(outDir, feature)
 	if _, err := os.Stat(target); err == nil && !force {
-		return "folder exists, skipped (use -force to re-download)", nil
+		return fmt.Sprintf("folder exists, skipped (latest release is %s; use -force to refresh)", tag), nil
 	}
 
-	crds, err := extractCRDs(version)
+	crds, err := extractCRDs(tag)
 	if err != nil {
 		return "", err
 	}
 	if err := replaceDir(outDir, target, crds); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%d CRDs written to %s/", len(crds), version), nil
+	return fmt.Sprintf("%d CRDs from %s written to %s/", len(crds), tag, feature), nil
 }
 
 // replaceDir writes crds into a staging folder and swaps it in for target,
@@ -247,24 +253,48 @@ func writeFiles(dir string, crds map[string][]byte) error {
 
 func compareVersions(a, b string) int {
 	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
-	for i := range pa {
+	for i := 0; i < len(pa) && i < len(pb); i++ {
 		x, _ := strconv.Atoi(pa[i])
 		y, _ := strconv.Atoi(pb[i])
 		if x != y {
 			return cmp.Compare(x, y)
 		}
 	}
-	return 0
+	return cmp.Compare(len(pa), len(pb))
+}
+
+func featureOf(tag string) string {
+	return tag[:strings.LastIndex(tag, ".")]
+}
+
+// latestPatches maps each feature version (major.minor) from minVersion on to
+// its latest patch release. Tags that are not N.N.N are ignored.
+func latestPatches(tags []string) map[string]string {
+	latest := map[string]string{}
+	for _, tag := range tags {
+		if !versionRE.MatchString(tag) {
+			continue
+		}
+		feature := featureOf(tag)
+		if compareVersions(feature, minVersion) < 0 {
+			continue
+		}
+		if cur, ok := latest[feature]; !ok || compareVersions(tag, cur) > 0 {
+			latest[feature] = tag
+		}
+	}
+	return latest
 }
 
 func main() {
-	force := flag.Bool("force", false, "re-download versions whose folder already exists")
-	outDir := flag.String("dir", ".", "directory to write the version folders to")
+	force := flag.Bool("force", false, "re-download feature versions whose folder already exists")
+	outDir := flag.String("dir", ".", "directory to write the feature version folders to")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(),
-			"Usage: download-crds [-force] [-dir DIR] [VERSION ...]\n\n"+
-				"Downloads the %s CRDs of each VERSION (default: every tag on MCR)\n"+
-				"into DIR/VERSION. Versions before %s are skipped.\n\n", crdGroup, minVersion)
+			"Usage: download-crds [-force] [-dir DIR] [FEATURE_VERSION ...]\n\n"+
+				"Downloads the %s CRDs of the latest patch release of each\n"+
+				"FEATURE_VERSION (e.g. 1.11; default: all on MCR) into DIR/FEATURE_VERSION.\n"+
+				"Versions before %s are skipped.\n\n", crdGroup, minVersion)
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -277,49 +307,54 @@ func run(force bool, outDir string, args []string) int {
 		return 1
 	}
 
-	versions := args
-	if len(versions) == 0 {
-		tags, err := crane.ListTags(repository, craneOpts...)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 1
-		}
-		if len(tags) == 0 {
-			fmt.Fprintln(os.Stderr, "error: registry returned no tags")
-			return 1
-		}
-		versions = tags
+	tags, err := crane.ListTags(repository, craneOpts...)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	latest := latestPatches(tags)
+	if len(latest) == 0 {
+		fmt.Fprintln(os.Stderr, "error: registry returned no usable tags")
+		return 1
 	}
 
-	var failed, valid []string
-	for _, v := range versions {
+	var failed []string
+	features := args
+	if len(features) == 0 {
+		for feature := range latest {
+			features = append(features, feature)
+		}
+	}
+	var selected []string
+	for _, feature := range features {
 		switch {
-		case !versionRE.MatchString(v):
-			fmt.Fprintf(os.Stderr, "%s: not a version (expected N.N.N), skipped\n", v)
-			if len(args) > 0 {
-				failed = append(failed, v)
-			}
-		case compareVersions(v, minVersion) < 0:
-			fmt.Fprintf(os.Stderr, "%s: before %s, skipped\n", v, minVersion)
+		case !featureRE.MatchString(feature):
+			fmt.Fprintf(os.Stderr, "%s: not a feature version (expected N.N), skipped\n", feature)
+			failed = append(failed, feature)
+		case compareVersions(feature, minVersion) < 0:
+			fmt.Fprintf(os.Stderr, "%s: before %s, skipped\n", feature, minVersion)
+		case latest[feature] == "":
+			fmt.Fprintf(os.Stderr, "%s: no release found\n", feature)
+			failed = append(failed, feature)
 		default:
-			valid = append(valid, v)
+			selected = append(selected, feature)
 		}
 	}
-	slices.SortFunc(valid, compareVersions)
-	valid = slices.Compact(valid)
+	slices.SortFunc(selected, compareVersions)
+	selected = slices.Compact(selected)
 
-	for _, v := range valid {
-		msg, err := downloadVersion(v, outDir, force)
+	for _, feature := range selected {
+		msg, err := downloadFeature(feature, latest[feature], outDir, force)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: error: %v\n", v, err)
-			failed = append(failed, v)
+			fmt.Fprintf(os.Stderr, "%s: error: %v\n", feature, err)
+			failed = append(failed, feature)
 			continue
 		}
-		fmt.Printf("%s: %s\n", v, msg)
+		fmt.Printf("%s: %s\n", feature, msg)
 	}
 
 	if len(failed) > 0 {
-		fmt.Fprintf(os.Stderr, "Failed versions: %s\n", strings.Join(failed, " "))
+		fmt.Fprintf(os.Stderr, "Failed: %s\n", strings.Join(failed, " "))
 		return 1
 	}
 	return 0
