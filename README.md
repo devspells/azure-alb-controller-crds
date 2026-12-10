@@ -7,16 +7,20 @@ feature-flagged ones (WAF, IP access rules) from the image's `extra-crds` folder
 
 ## Updating
 
-Download every version that has no folder yet:
+Versions before 1.0.0 are not included.
+
+Download every version that has no folder yet (run from the repository root):
 
 ```bash
-scripts/download_crds.py
+go run ./cmd/download-crds
 ```
 
 Download specific versions, replacing existing folders:
 
 ```bash
-scripts/download_crds.py --force 1.13.1
+go run ./cmd/download-crds -force 1.13.1
 ```
 
-Needs Python 3.9+ (standard library only).
+Needs Go 1.27 (the `go` command fetches the toolchain if an older one is installed).
+Registry access, digest verification and layer flattening come from
+[go-containerregistry](https://github.com/google/go-containerregistry).
