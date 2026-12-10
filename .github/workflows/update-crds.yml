@@ -1,0 +1,42 @@
+name: Update CRDs
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # nightly, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-crds
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # -force refreshes every feature version, so new feature versions and
+      # new patch releases of existing ones both show up as a diff.
+      - name: Download CRDs
+        run: go run ./cmd/download-crds -force
+
+      - name: Open or update pull request
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: automation/update-crds
+          delete-branch: true
+          commit-message: Update ALB Controller CRDs
+          title: Update ALB Controller CRDs
+          body: |
+            New or changed CRDs from `mcr.microsoft.com/application-lb/images/alb-controller-crds`,
+            found by the nightly [Update CRDs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) run.

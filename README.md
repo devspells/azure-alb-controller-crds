@@ -1,4 +1,5 @@
 # azure-alb-controller-crds
+
 CRDs for Azure Application Gateway for Containers ALB Controller
 
 There is one folder per feature version (`major.minor`, e.g. `1.11`). It holds the
@@ -22,7 +23,3 @@ Refresh feature versions with their latest patch release, replacing existing fol
 ```bash
 go run ./cmd/download-crds -force 1.13
 ```
-
-Needs Go 1.27 (the `go` command fetches the toolchain if an older one is installed).
-Registry access, digest verification and layer flattening come from
-[go-containerregistry](https://github.com/google/go-containerregistry).
