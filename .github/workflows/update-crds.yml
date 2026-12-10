@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
 
 concurrency:
   group: update-crds
@@ -34,9 +35,9 @@ jobs:
         uses: peter-evans/create-pull-request@v8
         with:
           branch: automation/update-crds
-          delete-branch: true
           commit-message: Update ALB Controller CRDs
           title: Update ALB Controller CRDs
+          sign-commits: true
           body: |
             New or changed CRDs from `mcr.microsoft.com/application-lb/images/alb-controller-crds`,
             found by the nightly [Update CRDs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) run.
